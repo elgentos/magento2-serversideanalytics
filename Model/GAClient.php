@@ -158,20 +158,21 @@ class GAClient
 
         $baseRequest->validate();
 
-        $send = $this->moduleConfiguration->isDebugMode() ? 'sendDebug' : 'send';
+        $send = $this->moduleConfiguration->isDebugMode($storeId) ? 'sendDebug' : 'send';
 
         $service = $this->getService($storeId);
         $response = $this->getService($storeId)->$send($baseRequest);
 
-        $this->createLog(
+        $this->createLogForStore(
             "Request: ",
             [
                 "storeId" => $storeId,
                 "measurementId" => $service->getMeasurementId(),
                 "body" => $this->getRequest()->export()
-            ]
+            ],
+            $storeId
         );
-        $this->createLog('Response: ', [$response->getStatusCode()]);
+        $this->createLogForStore('Response: ', [$response->getStatusCode()], $storeId);
     }
 
     public function getService(int|string|null $storeId)
@@ -189,7 +190,20 @@ class GAClient
 
     public function createLog($message, array $context = [])
     {
-        if (!$this->moduleConfiguration->isLogging()) {
+        $this->createLogForStore($message, $context);
+    }
+
+    /**
+     * Log a message using the specified analytics configuration scope.
+     *
+     * @param mixed $message
+     * @param array $context
+     * @param int|string|null $storeId
+     * @return void
+     */
+    public function createLogForStore($message, array $context = [], int|string|null $storeId = null)
+    {
+        if (!$this->moduleConfiguration->isLogging($storeId)) {
             return;
         }
 
