@@ -14,8 +14,11 @@ use Elgentos\ServerSideAnalytics\Service\UserDataProvider;
 use Elgentos\ServerSideAnalytics\Logger\Logger;
 use Elgentos\ServerSideAnalytics\Model\ResourceModel\SalesOrder\CollectionFactory;
 use Elgentos\ServerSideAnalytics\Model\Source\CurrencySource;
+use Magento\Catalog\Api\ProductRepositoryInterface;
+use Magento\Framework\App\ObjectManager;
 use Magento\Framework\DataObject;
 use Magento\Framework\Event\ManagerInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Invoice;
@@ -34,7 +37,8 @@ class SendPurchaseEvent
         protected readonly OrderRepositoryInterface $orderRepository,
         protected readonly CollectionFactory $elgentosSalesOrderCollectionFactory,
         protected readonly SalesOrderRepository $elgentosSalesOrderRepository,
-        protected readonly UserDataProvider $userDataProvider
+        protected readonly UserDataProvider $userDataProvider,
+        protected readonly ?ProductRepositoryInterface $productRepository = null
     ) {
     }
 
@@ -55,35 +59,29 @@ class SendPurchaseEvent
             return;
         }
 
-        $this->emulation->startEnvironmentEmulation($orderStoreId, 'adminhtml');
-
         if (!$this->moduleConfiguration->isReadyForUse($orderStoreId)) {
-            $this->emulation->stopEnvironmentEmulation();
-
             return;
         }
 
         $elgentosSalesOrder = $this->getElgentosSalesOrder($gaUserDatabaseId);
 
         if (!$elgentosSalesOrder) {
-            $this->emulation->stopEnvironmentEmulation();
-
             return;
         }
 
         $gaclient = $this->GAClientFactory->create();
 
         if ($elgentosSalesOrder->getData('send_at') !== null) {
-            $this->emulation->stopEnvironmentEmulation();
             if ($this->moduleConfiguration->isLogging($orderStoreId)) {
-                $gaclient->createLog(
+                $gaclient->createLogForStore(
                     'The purchase event for order #' .
                     $order->getIncrementId() . ' was send already by trigger ' .
                     ($elgentosSalesOrder->getData('trigger') ?? '') . '.',
                     [
                         'eventName' => $eventName,
                         ...$elgentosSalesOrder->getData()
-                    ]
+                    ],
+                    $orderStoreId
                 );
             }
 
@@ -91,12 +89,13 @@ class SendPurchaseEvent
         }
 
         if ($this->moduleConfiguration->isLogging($orderStoreId)) {
-            $gaclient->createLog(
+            $gaclient->createLogForStore(
                 'Got ' . $eventName . ' event for Ga UserID: ' . $elgentosSalesOrder->getGaUserId(),
                 [
                     'eventName' => $eventName,
                     ...$elgentosSalesOrder->getData()
-                ]
+                ],
+                $orderStoreId
             );
         }
 
@@ -117,8 +116,6 @@ class SendPurchaseEvent
         $elgentosSalesOrder->setData('trigger', $eventName);
         $elgentosSalesOrder->setData('send_at', date('Y-m-d H:i:s'));
         $this->elgentosSalesOrderRepository->save($elgentosSalesOrder);
-
-        $this->emulation->stopEnvironmentEmulation();
     }
 
     protected function getElgentosSalesOrder($gaUserDatabaseId): ?SalesOrder
@@ -163,7 +160,7 @@ class SendPurchaseEvent
                         'price' => $this->getPaidProductPrice($item),
                         'quantity' => $item->getQtyOrdered(),
                         'position' => $item->getId(),
-                        'item_brand' => $item->getProduct()?->getAttributeText('manufacturer')
+                        'item_brand' => $this->getProductBrand($item, $order->getStoreId())
                     ]
                 );
 
@@ -177,6 +174,33 @@ class SendPurchaseEvent
         }
 
         return $products;
+    }
+
+    /**
+     * Retrieve the manufacturer's label for a purchase.
+     *
+     * @param Item $item
+     * @param int|string|null $storeId
+     * @return string|array|bool|null
+     */
+    private function getProductBrand(Item $item, int|string|null $storeId): mixed
+    {
+        $productRepository = $this->productRepository
+            ?? ObjectManager::getInstance()->get(ProductRepositoryInterface::class);
+
+        try {
+            $product = $productRepository->getById($item->getProductId(), false, $storeId);
+        } catch (NoSuchEntityException $exception) {
+            return null;
+        }
+
+        $attribute = clone $product->getResource()->getAttribute('manufacturer');
+        $attribute->setDataObject($product);
+        $attribute->setStoreId($storeId);
+        $source = clone $attribute->getSource();
+        $source->setAttribute($attribute);
+
+        return $source->getOptionText($product->getData('manufacturer'));
     }
 
     protected function collectUserData(Order $order){
@@ -302,7 +326,7 @@ class SendPurchaseEvent
             $gaclient->addUserDataItems($userData);
             $gaclient->addProducts($products);
         } catch (\Exception $e) {
-            $gaclient->createLog($e);
+            $gaclient->createLogForStore($e, [], $orderStoreId);
 
             return;
         }
@@ -317,7 +341,7 @@ class SendPurchaseEvent
 
             $gaclient->firePurchaseEvent($orderStoreId);
         } catch (\Exception $e) {
-            $gaclient->createLog($e);
+            $gaclient->createLogForStore($e, [], $orderStoreId);
         }
     }
 }
